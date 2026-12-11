@@ -1,0 +1,64 @@
+# Written by the Cost Estimator dashboard. This repository holds only this file: it reads khushal1408/hht-historytracker and
+# adds nothing to it. Add the secrets COST_ESTIMATOR_UPLOAD_TOKEN and CODE_READ_TOKEN, commit this file here, then run it once
+# from the Actions tab. It runs again every night. To scan another branch, set the repository variable TARGET_BRANCH
+# (Settings -> Secrets and variables -> Actions -> Variables); no commit is needed.
+# It sends the code map (section names, ticket ids and counts; no source code, messages or names). Each upload replaces
+# the previous map of "hht-historytracker".
+name: cost-estimator
+
+on:
+  schedule: [{ cron: "0 2 * * *" }]
+  workflow_dispatch:
+
+# One upload at a time, so an older run cannot finish after a newer one and win.
+concurrency:
+  group: cost-estimator
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  code-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CE_URL: https://procgent-estimator.duckdns.org/api
+      CE_ORG: 180bc82d-98ed-4166-8610-c9f881847757
+      COST_ESTIMATOR_UPLOAD_TOKEN: ${{ secrets.COST_ESTIMATOR_UPLOAD_TOKEN }}
+    steps:
+      - name: Check the settings
+        run: |
+          test -n "$CODE_READ_TOKEN" || { echo "::error::Add the secret CODE_READ_TOKEN: a read-only token for khushal1408/hht-historytracker"; exit 1; }
+          test -n "$COST_ESTIMATOR_UPLOAD_TOKEN" || { echo "::error::Add the secret COST_ESTIMATOR_UPLOAD_TOKEN"; exit 1; }
+        env:
+          CODE_READ_TOKEN: ${{ secrets.CODE_READ_TOKEN }}
+
+      - uses: actions/checkout@v7
+        with:
+          repository: khushal1408/hht-historytracker
+          ref: ${{ vars.TARGET_BRANCH || 'main' }}
+          token: ${{ secrets.CODE_READ_TOKEN }}
+          fetch-depth: 0             # the scanner needs the full history
+          persist-credentials: false # the read token is not left in the clone
+          path: code
+
+      - name: Get the scanner and check it
+        run: |
+          auth="Authorization: Bearer $COST_ESTIMATOR_UPLOAD_TOKEN"
+          file=cost-estimator-scan-linux-x64
+          curl -fsSL -H "$auth" "$CE_URL/v1/orgs/$CE_ORG/downloads" -o downloads.json
+          sha=$(jq -r --arg n "$file" '.files[] | select(.name == $n) | .sha256' downloads.json)
+          test -n "$sha"
+          curl -fsSL -H "$auth" "$CE_URL/v1/orgs/$CE_ORG/downloads/$file" -o cost-estimator-scan
+          echo "$sha  cost-estimator-scan" | sha256sum --check -
+          chmod +x cost-estimator-scan
+
+      - name: Scan and upload the code map
+        run: ./cost-estimator-scan --repo code --out code-map.json --name "hht-historytracker" --upload "$CE_URL" --org "$CE_ORG"
+
+      - uses: actions/upload-artifact@v4   # a copy of exactly what was sent
+        with:
+          name: code-map
+          path: code-map.json
+          retention-days: 30
